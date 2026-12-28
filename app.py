@@ -12,6 +12,7 @@ import segno
 import streamlit as st
 from PIL import Image, ImageOps
 
+from arastir import BASLIK, gizli, ilk_cumleler, makaleler, sadelestir, vikipedi, yapay_zeka
 from beyin import EMIN_DEGILIM, TANIDIM, Beyin, karar, karsilastir, yol
 from eserler import ESERLER, RAFLAR
 from kilim import ad_vektoru, kilim, tek_motif
@@ -35,9 +36,6 @@ def kucult(foto, boy=360):
     return b.getvalue()
 
 
-BASLIK = {"User-Agent": "DijitalKulturHafizasi/1.0 (ogrenci projesi)"}
-
-
 def viki_fotografi(eser):
     """Eserin Wikimedia Commons'taki özgür lisanslı fotoğrafını indirir. Olmazsa kapakta motif görünür."""
     if not eser["viki"]:
@@ -57,21 +55,33 @@ def viki_fotografi(eser):
         return None
 
 
+def fotograflari_getir(kayitlar, beyin):
+    """Arka planda çalışır: site hemen açılır, fotoğraflar indikçe kapaklara yerleşir."""
+    def getir(k):
+        try:
+            sonuc = viki_fotografi(k)
+            if sonuc:
+                foto, link = sonuc
+                resim, vektor = kucult(foto, 640), beyin.ozellik(foto)
+                k["foto_link"], k["foto"], k["vektorler"] = link, resim, [vektor]
+        finally:
+            k["bekliyor"] = False
+
+    with ThreadPoolExecutor(3) as havuz:
+        list(havuz.map(getir, [k for k in kayitlar if k["bekliyor"]]))
+
+
 @st.cache_resource(show_spinner="Kitaplar raflara diziliyor…")
 def kutuphane():
     b = beyni_yukle()
-    with ThreadPoolExecutor(4) as havuz:
-        indirilen = list(havuz.map(viki_fotografi, ESERLER))
     kayitlar = []
-    for eser, sonuc in zip(ESERLER, indirilen):
-        k = dict(eser, foto=None, foto_link="", vektorler=[])
+    for eser in ESERLER:
+        k = dict(eser, foto=None, foto_link="", vektorler=[], bekliyor=bool(eser["viki"]))
         if eser["raf"] == "motif":
-            sonuc = Image.open(yol("ornekler", f"{eser['kod']}.png")), ""
-        if sonuc:
-            foto, k["foto_link"] = sonuc
-            k["foto"] = kucult(foto, 640)
-            k["vektorler"] = [b.ozellik(foto)]
+            foto = Image.open(yol("ornekler", f"{eser['kod']}.png"))
+            k["foto"], k["vektorler"] = kucult(foto, 640), [b.ozellik(foto)]
         kayitlar.append(k)
+    threading.Thread(target=fotograflari_getir, args=(list(kayitlar), b), daemon=True).start()
     return {"kayitlar": kayitlar, "kilit": threading.Lock()}
 
 
@@ -110,7 +120,7 @@ def ben(metin="", **ek):
 
 
 if not S.mesajlar:
-    nine("Hoş geldin! Raflardaki eserleri bana sorabilirsin. Elinde ne olduğunu bilmediğin bir eser varsa fotoğrafını yükle, bakayım.")
+    nine("Hoş geldin! Tarihî bir eseri sor; rafa, Vikipedi'ye ve makalelere bakayım. Elinde ne olduğunu bilmediğin bir eser varsa fotoğrafını yükle, bakayım.")
 
 
 def foto_geldi(foto, ornek=None):
@@ -133,12 +143,6 @@ def foto_geldi(foto, ornek=None):
         S.adim = "bilgi"
 
 
-def sadelestir(metin):
-    """'Kaşıkçı Elması' -> ['kasikci', 'elmasi']: Türkçe harf ve büyük küçük farkı arama bozmasın."""
-    metin = metin.replace("İ", "i").replace("I", "ı").lower().translate(str.maketrans("çğıöşüâîû", "cgiosuaiu"))
-    return re.findall(r"[a-z0-9]+", metin)
-
-
 BOS = {"ne", "nedir", "neyi", "nerede", "nerde", "hangi", "kim", "kimin", "nasil", "neden", "hikayesi", "hikaye",
        "anlat", "anlatir", "misin", "bana", "bir", "var", "mi", "mu", "ile", "icin", "hakkinda", "olan", "eser",
        "eserler", "muzesi", "muze", "bilgi", "ver", "soyle", "goster", "bu", "su", "ve", "da", "de"}
@@ -155,20 +159,64 @@ def rafta_ara(soru):
         if puan:
             puanli.append((puan, k))
     en_iyi = max((p for p, _ in puanli), default=0)
-    return [k for p, k in puanli if p == en_iyi]
+    return [k for p, k in puanli if p == en_iyi], en_iyi
+
+
+SORU_SOZU = {"yapti", "yapmis", "yaptirdi", "yapildi", "kac", "yasinda", "eski", "zaman", "buyuk", "neredeymis",
+             "ozelligi", "onemi", "onemli", "biraz", "daha", "fazla", "detay", "peki", "onu", "onun", "bunun", "kime",
+             "ait", "bulundu", "bulmus", "tane", "olarak", "gibi", "bilir", "biliyor", "musun", "ogrenmek", "istiyorum",
+             "neymis", "kimmis", "sey", "acaba", "mudur", "midir", "nelerdir", "tarihi", "tarihcesi", "anlami"}
 
 
 def soru_geldi(soru):
+    """Önce rafa, sonra Vikipedi'ye ve makalelere bakar. Kaynağı olmayan bir şey söylemez."""
     ben(soru)
-    bulunan = rafta_ara(soru)
-    if len(bulunan) == 1:
-        k = bulunan[0]
-        nine("Onu biliyorum, anlatayım:", kayit=k)
-    elif bulunan:
-        nine("Raflarda şunları buldum: " + ", ".join(f"**{duz(k['ad'])}**" for k in bulunan[:6])
+    parcalar = re.sub(r"['’][^\W\d_]+", "", soru)  # Kulesi'ni -> Kulesi
+    konu = [w for w in re.findall(r"[^\W_]+", parcalar) if len(w) > 2 and not set(sadelestir(w)) & (BOS | SORU_SOZU)]
+    # "Peki kim yapmış?" gibi konusuz sorular son konuşulan eserle ilgilidir
+    aranan = " ".join(konu) or S.get("son_konu", "")
+    if not aranan:
+        nine("Hangi eseri merak ettin? Adını yazarsan bakayım.")
+        return
+    S.son_konu = aranan
+    bulunan, puan = rafta_ara(aranan)
+    if len(bulunan) > 1 and len(konu) == 1:
+        nine("Raflarda şunları buldum: " + ", ".join(f"**{duz(k['ad'])}**" for k in bulunan[:8])
              + ". Hangisini anlatayım?")
+        return
+    # Ad kelimelerinin çoğu tutuyorsa raftaki eser sorulmuştur
+    eser = bulunan[0] if len(bulunan) == 1 and puan >= 3 * max(1, len(aranan.split()) - 1) else None
+
+    ad = eser["ad"] if eser else aranan
+    viki = vikipedi(ad, "tr") or vikipedi(ad, "en")
+    kaynaklar = ([viki] if viki else []) + makaleler(ad)
+    if eser and eser["kaynak"]:
+        kaynaklar.insert(0, {"tur": "Kütüphane kaydı", "baslik": eser["ad"], "metin": eser["hikaye"], "link": eser["kaynak"]})
+    dayanak = [k for k in kaynaklar if k["metin"]]
+
+    anahtar = gizli("GEMINI_API_KEY")
+    S.setdefault("ai_sayisi", 0)
+    if anahtar and dayanak and S.ai_sayisi < 25:
+        S.ai_sayisi += 1
+        metinler = "\n\n".join(f"[{k['tur']}: {k['baslik']}]\n{k['metin'][:3500]}" for k in dayanak)
+        try:
+            cevap = yapay_zeka(ad, soru, metinler, anahtar, gizli("GEMINI_MODEL", "gemini-3.5-flash-lite"))
+            nine(duz(cevap), kaynaklar=kaynaklar)
+            return
+        except ValueError:
+            pass  # model çalışmazsa kaynakları doğrudan gösteririz
+
+    if eser:
+        ek = f" Vikipedi de şunu ekliyor: {duz(ilk_cumleler(viki['metin'], 300))}" if viki and viki["tur"] == "Vikipedi" else ""
+        nine("Onu biliyorum, bizim rafta duruyor." + ek, kayit=eser, kaynaklar=kaynaklar)
+    elif viki:
+        nine(f"Bizim rafta yok ama araştırdım. **{duz(viki['baslik'])}:** {duz(ilk_cumleler(viki['metin']))}",
+             kaynaklar=kaynaklar)
+    elif kaynaklar:
+        nine("Rafta ve Vikipedi'de bulamadım ama konuyla ilgili bilimsel yayınlar var:", kaynaklar=kaynaklar)
     else:
-        nine("Raflara baktım, bulamadım. **Bilmiyorum, uydurmam da.** Elinde fotoğrafı varsa yükle, birlikte ekleyelim.")
+        nine("Rafa, Vikipedi'ye ve makalelere baktım, bulamadım. **Bilmiyorum, uydurmam da.** Elinde fotoğrafı varsa "
+             "yükle, birlikte ekleyelim.")
 
 
 def duz(metin):
@@ -305,6 +353,7 @@ def raf_ciz(raf, kitaplar):
                         f'<div class="etiket"><b>{html.escape(k["ad"])}</b><span>{html.escape(k["ozet"])}</span>'
                         f'<em>{html.escape(k["sehir"])}</em></div></div>')
                 if st.button(f"{duz(k['ad'])} kitabını aç", key=f"ac_{k['kod']}"):
+                    S.kitap_acik = True
                     kitabi_ac(k)
 
 
@@ -330,6 +379,10 @@ def mesaj_goster(m, eski=False):
             st.markdown(m["metin"])
         if m.get("kayit"):
             kart(m["kayit"])
+        if m.get("kaynaklar"):
+            st.html('<div class="kaynaklar"><b>Kaynaklar</b>' + "".join(
+                f'<a href="{html.escape(k["link"], quote=True)}" target="_blank" rel="noopener">'
+                f'{html.escape(k["tur"])}: {html.escape(k["baslik"])}</a>' for k in m["kaynaklar"]) + "</div>")
         if m.get("kaynak"):
             k = m["kaynak"]
             st.text(f"{k['baslik']}: {k['ozet']}…")
@@ -379,6 +432,7 @@ st.html("""<style>
 [data-testid=stFileUploaderDropzone] button{background:#A8231C;min-height:48px;width:100%}
 [data-testid=stFileUploaderDropzone] button *{display:none}
 [data-testid=stFileUploaderDropzone] button::after{content:"Fotoğraf çek ya da seç";color:#fff;font-size:17px;font-weight:700}
+.kaynaklar{display:flex;flex-direction:column;gap:2px;font-size:15px;overflow-wrap:anywhere}.kaynaklar a{color:#1F3A6E;padding:5px 0}
 .puan em{font-style:normal;font-weight:700}
 </style>""")
 
@@ -423,10 +477,12 @@ def nine_sohbeti():
                 with st.spinner("Dur bakayım…"):
                     foto_geldi(foto)
                 st.rerun()
-        soru = st.chat_input("Bir eser sor: Piri Reis haritası…")
+        soru = st.chat_input("Bir eser sor: Galata Kulesi…", max_chars=300)
         if soru:
-            soru_geldi(soru)
+            with st.spinner("Kaynaklara bakıyorum…"):
+                soru_geldi(soru)
             st.rerun()
+        st.caption("Soruların internette aranır, kişisel bilgi yazma.")
         st.caption("Yanında eser yoksa örneklerden birini dene (çizimdir):")
         ORNEKLER = [("Ninemin kilimi", "kilim_ninemin"), ("Kristal bardak", "bardak"),
                     ("Aynı bardak, başka açı", "bardak_baska_aci")]
@@ -456,6 +512,7 @@ def nine_sohbeti():
 
 
 # ---------- Kütüphane ----------
+S.kitap_acik = False
 kayitlar = kutuphane()["kayitlar"]
 st.html('<div class="bas"><h1>Dijital Kültür Hafızası</h1><p>Bilinen, yitirilen ve kaydı olmayan mirasın kütüphanesi. '
         'Bir kitaba dokun, eserin hikâyesi açılsın.</p></div><div class="serit"></div>')
@@ -483,7 +540,7 @@ with st.expander("Nasıl çalışıyor?"):
 4. **Karar:** Benzerlik düşükse “bilmiyorum” der ve sahibine sorar.
 5. **Öğrenme:** Eklenen eser hemen rafa girer, benzeri gelince tanınır.
 """)
-    st.info("Bu bir demodur. Uzman onayı ve dil modeli henüz yok. Eklenenler ortak hafızada durur, "
+    st.info("Bu bir demodur. Uzman onayı henüz yok. Eklenenler ortak hafızada durur, "
             "uygulama yeniden başlayınca silinir.")
     adres = (st.context.url or "").split("?")[0]
     if adres.startswith("https://"):
@@ -491,6 +548,20 @@ with st.expander("Nasıl çalışıyor?"):
         qr = io.BytesIO()
         segno.make(adres, error="m").save(qr, kind="png", scale=8, border=3)
         st.image(qr.getvalue(), width=220)
+
+
+
+@st.fragment(run_every=4)
+def kapaklari_bekle():
+    """Fotoğraflar inince sayfayı bir kez yeniler. Biri kitap okurken ya da yazarken araya girmez."""
+    if not any(k.get("bekliyor") for k in kayitlar):
+        S.kapaklar_tamam = True
+        st.rerun()
+
+
+if not S.get("kapaklar_tamam") and not S.sohbet_acik and not S.get("kitap_acik"):
+    if any(k.get("bekliyor") for k in kayitlar):
+        kapaklari_bekle()
 
 if S.sohbet_acik:
     with st.container(key="nine_pencere"):

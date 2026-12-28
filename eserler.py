@@ -85,6 +85,24 @@ ESERLER = [
       "taştan. İlk başta ne olduğu anlaşılamadı. Göbeklitepe'de benzerleri çıkınca yaşı belli oldu: yaklaşık 11.500 yıl.",
       "https://www.milliyet.com.tr/arkeoloji/tas-tepelerde-fallik-sembolizm-7555801", "Urfa Man"),
 
+    e("muze", "uluburun", "Uluburun Batığı", "Bodrum Sualtı Arkeoloji Müzesi", "Muğla", "MÖ 14. yüzyıl",
+      "Sünger ararken bulunan 3300 yıllık gemi",
+      "1982'de sünger avcısı Mehmet Çakır, Kaş açıklarında dipte “kulaklı metal bisküviler” gördüğünü anlattı. Gördüğü, "
+      "Tunç Çağı'ndan kalma bakır külçelerdi. Kazı on yıl sürdü. Gemiden farklı uygarlıklara ait külçeler, cam ve "
+      "fildişi çıktı, o çağın deniz ticareti böyle anlaşıldı.",
+      "https://www.haberturk.com/uluburun-batigi-na-yogun-ilgi-3255226", "Uluburun shipwreck"),
+    e("muze", "sfenks", "Boğazköy Sfenksi", "Boğazköy Müzesi", "Çorum", "Hitit, MÖ 2. binyıl",
+      "Onarıma gitti, 94 yıl sonra döndü",
+      "Hitit başkenti Hattuşa'nın kapısını bekleyen iki sfenksten biri. 1917'de onarım için Berlin'e gönderildi. Eşi "
+      "geri geldi, o kaldı. Uzun görüşmelerden sonra 2011'de Türkiye'ye döndü ve bulunduğu topraklarda sergilendi.",
+      "https://www.haberturk.com/almanya-dan-iade-edilen-bogazkoy-sfenksi-binlerce-ziyaretci-agirladi-3539028"),
+    e("muze", "truva", "Truva altınları", "Troya Müzesi", "Çanakkale", "MÖ 2400 dolayları",
+      "24 parça takı, uzun bir ayrılık",
+      "Küpe, kolye ve iğnelerden oluşan 24 parça altın takı 1966'da bir antikacıdan ABD'deki Penn Müzesi'ne satıldı. "
+      "Araştırmalar Truva bölgesini gösterdi. 2012'de süresiz ödünç anlaşmasıyla Türkiye'ye geldi, bugün Troya "
+      "Müzesi'nde. Truva'nın başka hazineleri hâlâ yurt dışında.",
+      "https://www.dailysabah.com/arts/turkiyes-troy-museum-displays-trojan-womens-jewelry/news"),
+
     e("yapi", "celsus", "Celsus Kütüphanesi", "Efes", "İzmir", "Roma, 2. yüzyıl",
       "Altında babasının yattığı kütüphane",
       "Aquila bu kütüphaneyi Efes'te babası Celsus'un anısına yaptırdı. Celsus kütüphanenin altına gömüldü, yani "
@@ -120,6 +138,39 @@ ESERLER = [
       "çınarın dallarının dünyayı sardığını gördü. Edebali bunu bir devletin kuruluşuna yordu. Türbenin yapım tarihi "
       "kesin bilinmiyor, Orhan Gazi döneminden olduğu kabul ediliyor.",
       "https://www.haberler.com/seyh-edebali-turbesi-ne-ilgi-artiyor-10534009-haberi/"),
+
+    e("yapi", "selimiye", "Selimiye Camii", "Merkez", "Edirne", "Mimar Sinan, 1575",
+      "Ustanın “ustalık eserim” dediği cami",
+      "Mimar Sinan bu camiyi 80 yaşını geçmişken bitirdi ve “ustalık eserim” dedi. İçerideki bir sütunda ters duran "
+      "küçük bir lale var. Rivayete göre arsanın sahibi, lale bahçesini satmaya zor razı olmuş, Sinan da onun tersliğini "
+      "ters laleyle anlatmış. 2011'den beri UNESCO Dünya Mirası.",
+      "https://www.haberturk.com/turkiye-nin-dunya-mirasi-viii-2887897", "Selimiye Mosque, Edirne"),
+    e("yapi", "ishakpasa", "İshak Paşa Sarayı", "Doğubayazıt", "Ağrı", "Osmanlı, 1685-1784",
+      "Yapımı 99 yıl süren saray",
+      "Ovaya bakan bir tepede, 1685'te Çolak Abdi Paşa başlattı, 1784'te II. İshak Paşa bitirdi. Başlayan bitişini "
+      "göremedi. İçinde cami, hamam ve harem var. Taş duvarların içindeki boşlukların bir ısıtma sistemi olduğu düşünülüyor.",
+      "https://www.yeniasir.com.tr/cumartesi/2025/11/22/yapimi-99-yil-surdu-ishak-pasa-sarayinin-carpici-hikayesi",
+      "Ishak Pasha Palace"),
+    e("yapi", "aspendos", "Aspendos Tiyatrosu", "Serik", "Antalya", "Roma, 2. yüzyıl",
+      "Fısıltının en üst sıraya ulaştığı yer",
+      "Mimar Zenon yaptı, antik dünyanın en iyi korunan tiyatrolarından. Efsaneye göre kral kızını şehre en yararlı eseri "
+      "yapana verecekmiş. Biri su kemerlerini, biri tiyatroyu yapmış. Kral sahneden gelen sesi en üstten duyunca "
+      "kararını tiyatrodan yana vermiş.",
+      "https://www.turkishmuseums.com/blog/detail/the-duel-of-two-architects-a-legend-of-aspendos/10043/4",
+      "Roman Theatre of Aspendos"),
+    e("yapi", "ani", "Ani Ören Yeri", "Arpaçay", "Kars", "Orta Çağ",
+      "Bir zamanlar 1001 kiliseli şehir",
+      "Türkiye-Ermenistan sınırında, uçurumun kenarında boş bir şehir. 961-1045 arasında Ermeni Bagratuni krallığının "
+      "başkentiydi, sonra Selçuklular geldi. Kiliselerle camiler yan yana duruyor. Katedralinin mimarı Trdat, "
+      "depremde zarar gören Ayasofya'nın kubbesini de onarmıştı. 2016'da UNESCO listesine girdi.",
+      "https://www.ntv.com.tr/sanat/medeniyetler-besigi-ani-unesco-ile-sahlandi,-uSSKRKd6U-n7ezQpbGVpg", "Ani"),
+    e("yapi", "zeynelbey", "Zeynel Bey Türbesi", "Hasankeyf", "Batman", "Akkoyunlular, 15. yüzyıl",
+      "Tekerleklerin üstünde yürüyen türbe",
+      "Akkoyunlu hükümdarı Uzun Hasan, savaşta ölen oğlu Zeynel Bey için yaptırdı. Ilısu Barajı'nın suları altında "
+      "kalacaktı. 12 Mayıs 2017'de 1100 tonluk türbe tek parça hâlinde tekerlekli bir araca yüklendi ve yaklaşık 2 "
+      "kilometre ötedeki yeni yerine taşındı.",
+      "https://www.haberturk.com/hasankeyf-te-552-yillik-zeynel-bey-turbesi-turistlerin-ugrak-noktalarindan-3837248",
+      "Zeynel Bey Mausoleum"),
 
     e("deprem", "habib", "Habib-i Neccar Camii", "Antakya", "Hatay", "6 Şubat 2023'te yıkıldı",
       "1055 gün sonra yeniden açıldı",
