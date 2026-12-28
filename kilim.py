@@ -64,3 +64,9 @@ def kilim(kayitlar, sutun=6):
                      f'stroke="#F2B632" stroke-width="2" stroke-dasharray="6 6" opacity=".7"/>')
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{g}" height="{h}" viewBox="0 0 {g} {h}">{"".join(s)}</svg>'
     return resim(svg, "width:100%;display:block", f"{len(kayitlar)} motifli hafıza kilimi")
+
+
+def ad_vektoru(ad):
+    """Fotoğrafı olmayan eserin kapağı için adından sabit bir desen üretir."""
+    v = np.random.RandomState(sum(ord(c) * (i + 1) for i, c in enumerate(ad))).randn(576)
+    return v / np.linalg.norm(v)

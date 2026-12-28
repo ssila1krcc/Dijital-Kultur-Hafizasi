@@ -4,6 +4,8 @@ import html
 import io
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
 import requests
 import segno
@@ -11,11 +13,12 @@ import streamlit as st
 from PIL import Image, ImageOps
 
 from beyin import EMIN_DEGILIM, TANIDIM, Beyin, karar, karsilastir, yol
-from kilim import kilim, tek_motif
+from eserler import ESERLER, RAFLAR
+from kilim import ad_vektoru, kilim, tek_motif
 
-st.set_page_config(page_title="Dijital Kültür Hafızası", page_icon="🧶", layout="centered")
+st.set_page_config(page_title="Dijital Kültür Hafızası", page_icon="📚", layout="wide")
 NINE = yol("ornekler", "nine.png")
-EN_COK_KAYIT = 60
+EN_COK_KAYIT = 80
 
 
 # ---------- Ortak hafıza (sunucuda durur, herkes aynı kütüphaneyi görür) ----------
@@ -32,19 +35,43 @@ def kucult(foto, boy=360):
     return b.getvalue()
 
 
-@st.cache_resource
+BASLIK = {"User-Agent": "DijitalKulturHafizasi/1.0 (ogrenci projesi)"}
+
+
+def viki_fotografi(eser):
+    """Eserin Wikimedia Commons'taki özgür lisanslı fotoğrafını indirir. Olmazsa kapakta motif görünür."""
+    if not eser["viki"]:
+        return None
+    try:
+        y = requests.get("https://en.wikipedia.org/w/api.php", headers=BASLIK, timeout=6, params={
+            "action": "query", "prop": "pageimages", "piprop": "thumbnail|name", "pithumbsize": 640,
+            "pilicense": "free", "redirects": 1, "format": "json", "titles": eser["viki"]})
+        y.raise_for_status()
+        sayfa = next(iter(y.json()["query"]["pages"].values()))
+        r = requests.get(sayfa["thumbnail"]["source"], headers=BASLIK, timeout=8)
+        r.raise_for_status()
+        foto = Image.open(io.BytesIO(r.content))
+        foto.load()
+        return foto, "https://commons.wikimedia.org/wiki/File:" + quote(sayfa["pageimage"])
+    except (requests.RequestException, KeyError, StopIteration, ValueError, OSError):
+        return None
+
+
+@st.cache_resource(show_spinner="Kitaplar raflara diziliyor…")
 def kutuphane():
     b = beyni_yukle()
-    bilinenler = [
-        ("elibelinde", "Elibelinde motifi", "Elleri belinde bir kadını anlatır. Annelik ve bereket demektir.", "Anadolu"),
-        ("goz", "Göz motifi", "Nazardan korunmak için dokunur.", "Anadolu"),
-        ("kopru", "Taş köprü", "Ayakta duran, bilinen yapılar için örnek kayıt.", "Örnek"),
-    ]
+    with ThreadPoolExecutor(4) as havuz:
+        indirilen = list(havuz.map(viki_fotografi, ESERLER))
     kayitlar = []
-    for dosya, ad, hikaye, sehir in bilinenler:
-        foto = Image.open(yol("ornekler", f"{dosya}.png"))
-        kayitlar.append(dict(ad=ad, hikaye=hikaye, sehir=sehir, durum="Bilinen eser",
-                             foto=kucult(foto), vektorler=[b.ozellik(foto)]))
+    for eser, sonuc in zip(ESERLER, indirilen):
+        k = dict(eser, foto=None, foto_link="", vektorler=[])
+        if eser["raf"] == "motif":
+            sonuc = Image.open(yol("ornekler", f"{eser['kod']}.png")), ""
+        if sonuc:
+            foto, k["foto_link"] = sonuc
+            k["foto"] = kucult(foto, 640)
+            k["vektorler"] = [b.ozellik(foto)]
+        kayitlar.append(k)
     return {"kayitlar": kayitlar, "kilit": threading.Lock()}
 
 
@@ -55,7 +82,7 @@ def vikipedide_ara(konu):
         y = requests.get(
             "https://tr.wikipedia.org/w/api.php",
             params={"action": "query", "list": "search", "srsearch": konu, "srlimit": 1, "format": "json"},
-            headers={"User-Agent": "DijitalKulturHafizasi/1.0 (ogrenci projesi)"}, timeout=5,
+            headers=BASLIK, timeout=5,
         )
         y.raise_for_status()
         s = y.json()["query"]["search"][0]
@@ -71,6 +98,7 @@ S.setdefault("mesajlar", [])
 S.setdefault("adim", "foto")
 S.setdefault("taslak", {})
 S.setdefault("yukleme_no", 0)
+S.setdefault("sohbet_acik", False)
 
 
 def nine(metin, **ek):
@@ -82,14 +110,14 @@ def ben(metin="", **ek):
 
 
 if not S.mesajlar:
-    nine("Hoş geldin! Sandıktan ne çıktı? Fotoğrafını yükle, bakayım.")
+    nine("Hoş geldin! Raflardaki eserleri bana sorabilirsin. Elinde ne olduğunu bilmediğin bir eser varsa fotoğrafını yükle, bakayım.")
 
 
 def foto_geldi(foto, ornek=None):
     kucuk = kucult(foto)
     ben("Bu ne?", foto=kucuk)
     v = beyni_yukle().ozellik(foto)
-    puanlar = karsilastir(v, kutuphane()["kayitlar"])
+    puanlar = karsilastir(v, [k for k in kutuphane()["kayitlar"] if k["vektorler"]])
     puan, kayit = puanlar[0]
     S.taslak = dict(foto=kucuk, vektor=v, kayit=kayit, ornek=ornek)
     ilk3 = [(k["ad"], p) for p, k in puanlar[:3]]
@@ -101,8 +129,51 @@ def foto_geldi(foto, ornek=None):
         nine("Dur bakayım… **Emin değilim.** Şuna benziyor, o mu?", kayit=kayit, puanlar=ilk3)
         S.adim = "onay"
     else:
-        nine("Baktım, bu daha yüklenmemiş. **Bilmiyorum.** Senin bilgin var mı?", puanlar=ilk3)
+        nine("Raflara baktım, bu daha yüklenmemiş. **Bilmiyorum.** Senin bilgin var mı?", puanlar=ilk3)
         S.adim = "bilgi"
+
+
+def sadelestir(metin):
+    """'Kaşıkçı Elması' -> ['kasikci', 'elmasi']: Türkçe harf ve büyük küçük farkı arama bozmasın."""
+    metin = metin.replace("İ", "i").replace("I", "ı").lower().translate(str.maketrans("çğıöşüâîû", "cgiosuaiu"))
+    return re.findall(r"[a-z0-9]+", metin)
+
+
+BOS = {"ne", "nedir", "neyi", "nerede", "nerde", "hangi", "kim", "kimin", "nasil", "neden", "hikayesi", "hikaye",
+       "anlat", "anlatir", "misin", "bana", "bir", "var", "mi", "mu", "ile", "icin", "hakkinda", "olan", "eser",
+       "eserler", "muzesi", "muze", "bilgi", "ver", "soyle", "goster", "bu", "su", "ve", "da", "de"}
+
+
+def rafta_ara(soru):
+    """Soruda geçen kelimeleri kayıtlarda arar. Eserin adında geçen kelime en değerli."""
+    kelimeler = [w for w in sadelestir(soru) if len(w) > 2 and w not in BOS]
+    puanli = []
+    for k in kutuphane()["kayitlar"]:
+        adlar, yerler = sadelestir(k["ad"]), sadelestir(f"{k['yer']} {k['sehir']} {k['donem']}")
+        benzer = lambda w, liste: any(w[:5] == a[:5] and min(len(w), len(a)) > 2 for a in liste)
+        puan = sum(3 if benzer(w, adlar) else 1 if benzer(w, yerler) else 0 for w in kelimeler)
+        if puan:
+            puanli.append((puan, k))
+    en_iyi = max((p for p, _ in puanli), default=0)
+    return [k for p, k in puanli if p == en_iyi]
+
+
+def soru_geldi(soru):
+    ben(soru)
+    bulunan = rafta_ara(soru)
+    if len(bulunan) == 1:
+        k = bulunan[0]
+        nine("Onu biliyorum, anlatayım:", kayit=k)
+    elif bulunan:
+        nine("Raflarda şunları buldum: " + ", ".join(f"**{duz(k['ad'])}**" for k in bulunan[:6])
+             + ". Hangisini anlatayım?")
+    else:
+        nine("Raflara baktım, bulamadım. **Bilmiyorum, uydurmam da.** Elinde fotoğrafı varsa yükle, birlikte ekleyelim.")
+
+
+def duz(metin):
+    """Ziyaretçinin yazdığı metin biçim komutuna dönüşmesin."""
+    return re.sub(r"([\\`*_{}\[\]()#+\-.!|<>~$:])", r"\\\1", metin)
 
 
 def sec(yanit):
@@ -172,13 +243,14 @@ def kaydet():
     with k["kilit"]:
         dolu = len(k["kayitlar"]) >= EN_COK_KAYIT
         if not dolu:
-            yeni = dict(ad=t["ad"], hikaye=t["hikaye"], sehir=t["sehir"], foto=t["foto"],
+            yeni = dict(raf="sandik", kod=f"s{len(k['kayitlar'])}", yer="Bir evin sandığı", donem="Aile mirası",
+                        ozet=t["hikaye"][:70], kaynak="", viki="", foto_link="", ad=t["ad"], hikaye=t["hikaye"], sehir=t["sehir"], foto=t["foto"],
                         durum="Aile anlatısı, uzman onayı bekliyor", vektorler=[t["vektor"]])
             k["kayitlar"].append(yeni)
     if dolu:
         nine("Demo kütüphanesi doldu, bunu ekleyemedim.")
     else:
-        nine("**Kilime yeni bir ilmek attım.** Bu motif senin eserinin sayılarından dokundu. "
+        nine("**Rafa yeni bir kitap koydum, kilime de bir ilmek attım.** Bu motif senin eserinin sayılarından dokundu. "
              "Şimdi aynı eseri **başka açıdan** çek, bakalım tanıyacak mıyım?", kayit=yeni)
     S.adim = "foto"
 
@@ -189,11 +261,51 @@ def resim_html(veri, boy=84):
             f'style="width:{boy}px;height:{boy}px;object-fit:cover;border-radius:8px;flex:none">')
 
 
+def kapak_resmi(k, stil):
+    if k["foto"]:
+        return f'<img src="data:image/jpeg;base64,{base64.b64encode(k["foto"]).decode()}" alt="" style="{stil}">'
+    return f'<div class="desen">{tek_motif(ad_vektoru(k["ad"]), 104)}</div>'
+
+
 def kart(k):
+    """Sohbette görünen küçük eser kartı."""
     e = html.escape
-    st.html(f'<div class="kart">{resim_html(k["foto"])}{tek_motif(k["vektorler"][0], 84)}'
-            f'<div class="yazi"><b>{e(k["ad"])}</b><span class="sehir">{e(k["sehir"])}</span>'
-            f'<p>{e(k["hikaye"])}</p><small>{e(k["durum"])}</small></div></div>')
+    resim = resim_html(k["foto"]) if k["foto"] else ""
+    motif = tek_motif(k["vektorler"][0], 84) if k["raf"] == "sandik" else ""
+    st.html(f'<div class="kart">{resim}{motif}<div class="yazi"><b>{e(k["ad"])}</b>'
+            f'<span class="sehir">{e(k["sehir"])}</span><p>{e(k["hikaye"])}</p><small>{e(k["durum"])}</small></div></div>')
+
+
+@st.dialog("Eserin hikâyesi", width="large")
+def kitabi_ac(k):
+    e = html.escape
+    motif = tek_motif(k["vektorler"][0], 120) if k["raf"] == "sandik" else ""
+    st.html(f'<div class="acik"><div class="sol">{kapak_resmi(k, "width:100%;max-height:420px;object-fit:contain")}{motif}</div>'
+            f'<div class="sag"><h2>{e(k["ad"])}</h2><p class="kunye">{e(k["yer"])}, {e(k["sehir"])}<br>{e(k["donem"])}</p>'
+            f'<p class="hikaye">{e(k["hikaye"])}</p><small>{e(k["durum"])}</small></div></div>')
+    with st.container(horizontal=True):
+        if k["kaynak"]:
+            st.link_button("Kaynağı oku", k["kaynak"])
+        if k["foto_link"]:
+            st.link_button("Fotoğraf: Wikimedia Commons", k["foto_link"])
+
+
+def raf_ciz(raf, kitaplar):
+    baslik, aciklama = RAFLAR[raf]
+    st.html(f'<div class="levha"><h2>{baslik}</h2><p>{aciklama}</p></div>')
+    if raf == "sandik":
+        st.html(f'<div style="max-width:640px">{kilim(kitaplar)}</div>')
+    if not kitaplar:
+        st.write("Bu raf seni bekliyor. Evindeki eski bir eserin fotoğrafını Nine'ye göster, kitabı buraya konsun.")
+        return
+    with st.container(horizontal=True, wrap=False, key=f"raf_{raf}", gap="small"):
+        for k in kitaplar:
+            with st.container(key=f"kitap_{k['kod']}", width=164):
+                st.html(f'<div class="kitap"><div class="kapak">{kapak_resmi(k, "width:100%;height:100%;object-fit:cover")}</div>'
+                        f'<div class="etiket"><b>{html.escape(k["ad"])}</b><span>{html.escape(k["ozet"])}</span>'
+                        f'<em>{html.escape(k["sehir"])}</em></div></div>')
+                if st.button(f"{duz(k['ad'])} kitabını aç", key=f"ac_{k['kod']}"):
+                    kitabi_ac(k)
 
 
 def neden(puanlar):
@@ -227,10 +339,36 @@ def mesaj_goster(m, eski=False):
 
 
 st.html("""<style>
-.block-container{padding-top:4.5rem;max-width:720px}
-.bas{background:#A8231C;color:#fff;padding:18px 20px;border-radius:12px 12px 0 0}
-.bas h1{color:#fff;font-size:clamp(30px,8vw,46px);line-height:1;margin:0;padding:0;font-weight:800;letter-spacing:-1px}
-.bas p{margin:8px 0 0;font-size:17px}
+.block-container{padding:3.6rem clamp(12px,3vw,40px) 7rem;max-width:1180px}
+.bas{background:#A8231C;color:#fff;padding:clamp(20px,4vw,40px)}
+.bas h1{color:#fff;font-size:clamp(34px,7vw,66px);line-height:1;margin:0;padding:0;font-weight:800;letter-spacing:-1px}
+.bas p{margin:12px 0 0;font-size:clamp(17px,2vw,20px);max-width:44ch}
+.serit{height:16px;background:linear-gradient(135deg,#F2B632 25%,transparent 25%) 0 0/16px 16px,linear-gradient(225deg,#F2B632 25%,transparent 25%) 0 0/16px 16px,#1F3A6E}
+.levha{margin-top:20px}.levha h2{font-size:clamp(24px,3.4vw,32px);font-weight:800;margin:0;padding:0;line-height:1.1}
+.levha p{margin:4px 0 0;font-size:16px}
+[class*=st-key-raf_]{background:linear-gradient(#5B3116,#7A4522 78%,#6B3A1A);padding:22px 18px 0;overflow-x:auto;align-items:flex-end;border-bottom:18px solid #9C6231;box-shadow:inset 0 14px 18px -10px #2A1306,0 8px 0 #4A230C}
+[class*=st-key-kitap_]{position:relative;flex:none!important;width:164px!important}
+.kitap{height:292px;background:#FFF6DC;color:#2A1714;border-left:10px solid #A8231C;border-radius:2px 5px 0 0;display:flex;flex-direction:column;overflow:hidden}
+.st-key-raf_yapi .kitap{border-left-color:#1F3A6E}.st-key-raf_deprem .kitap{border-left-color:#2A1714}
+.st-key-raf_motif .kitap{border-left-color:#F2B632}.st-key-raf_sandik .kitap{border-left-color:#2F6B4F}
+.kapak{height:140px;flex:none;overflow:hidden;background:#EADBB0}
+.desen{height:100%;min-height:140px;display:flex;align-items:center;justify-content:center;background:#F2B632}
+.etiket{flex:1;padding:9px 10px;display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
+.etiket b{font-size:16px;line-height:1.15}.etiket span{font-size:14px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.etiket em{margin-top:auto;font-style:normal;font-size:14px;font-weight:700;color:#A8231C}
+[class*=st-key-ac_]{position:absolute!important;inset:0;width:100%!important}
+[class*=st-key-ac_] *{height:100%!important}[class*=st-key-ac_] button{opacity:0;width:100%;cursor:pointer}
+[class*=st-key-kitap_]:hover .kitap{transform:translateY(-6px)}.kitap{transition:transform .15s}
+[class*=st-key-kitap_]:focus-within .kitap{outline:4px solid #F2B632}
+@media(prefers-reduced-motion:reduce){.kitap{transition:none}}
+.acik{display:flex;flex-wrap:wrap;gap:20px;color:#2A1714}.acik .sol{flex:1 1 220px;display:flex;flex-direction:column;gap:10px;align-items:center}
+.acik .sag{flex:1.4 1 280px;overflow-wrap:anywhere}.acik h2{font-size:30px;line-height:1.1;margin:0;padding:0;font-weight:800}
+.acik .kunye{color:#A8231C;font-weight:600;margin:8px 0}.acik .hikaye{font-size:18px;line-height:1.55}.acik small{color:#2F6B4F;font-weight:600;font-size:14px}
+.acik .desen{width:100%}
+.st-key-nine_dugme{position:fixed;right:18px;bottom:56px;z-index:999;width:auto!important}
+.st-key-nine_dugme button{background:#1F3A6E;color:#fff;border:3px solid #F2B632;border-radius:40px;padding:12px 22px;box-shadow:0 6px 16px #0005}
+.st-key-nine_dugme button p{font-size:18px;font-weight:700}
+.st-key-nine_pencere{position:fixed;right:12px;bottom:12px;z-index:1000;width:min(420px,calc(100vw - 24px))!important;max-height:calc(100dvh - 76px);overflow-y:auto;background:#FBE3A9;border:3px solid #1F3A6E;border-radius:16px;padding:12px;box-shadow:0 10px 34px #0007}
 .kart{display:flex;flex-wrap:wrap;gap:10px;background:#fff;color:#2A1714;border-radius:12px;padding:10px}
 .kart .yazi{flex:1 1 180px;min-width:0;overflow-wrap:anywhere;line-height:1.35}
 .kart b{font-size:18px}.kart .sehir{color:#A8231C;font-weight:600;margin-left:8px}
@@ -244,15 +382,15 @@ st.html("""<style>
 .puan em{font-style:normal;font-weight:700}
 </style>""")
 
-kayitlar = kutuphane()["kayitlar"]
-st.html(f'<div class="bas"><h1>Dijital Kültür Hafızası</h1><p>Bilmediğini uydurmayan, sana soran miras kütüphanesi</p></div>'
-        f'{kilim(kayitlar)}')
-st.caption(f"Hafıza kilimi: {len(kayitlar)} eser, {len(kayitlar)} motif. Her yeni eser kilime bir motif ekler.")
 
-sohbet, liste, nasil = st.tabs(["Sohbet", "Kütüphane", "Nasıl çalışıyor?"])
-
-with sohbet:
-    SON = 5  # telefonda düğmeler hep yakında kalsın diye eski mesajlar katlanır
+# ---------- Köşedeki sohbet (Nine) ----------
+def nine_sohbeti():
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        st.markdown("**Nine'ye sor**")
+        if st.button("Kapat", key="nine_kapat"):
+            S.sohbet_acik = False
+            st.rerun()
+    SON = 4  # telefonda düğmeler hep yakında kalsın diye eski mesajlar katlanır
     if len(S.mesajlar) > SON:
         with st.expander("Önceki konuşma"):
             for m in S.mesajlar[:-SON]:
@@ -285,6 +423,10 @@ with sohbet:
                 with st.spinner("Dur bakayım…"):
                     foto_geldi(foto)
                 st.rerun()
+        soru = st.chat_input("Bir eser sor: Piri Reis haritası…")
+        if soru:
+            soru_geldi(soru)
+            st.rerun()
         st.caption("Yanında eser yoksa örneklerden birini dene (çizimdir):")
         ORNEKLER = [("Ninemin kilimi", "kilim_ninemin"), ("Kristal bardak", "bardak"),
                     ("Aynı bardak, başka açı", "bardak_baska_aci")]
@@ -312,22 +454,34 @@ with sohbet:
                 yaz(ornek)
                 st.rerun()
 
-with liste:
-    ara = st.text_input("Kütüphanede ara", placeholder="kilim, Bilecik…")
-    bulunan = [k for k in reversed(kayitlar)
-               if ara.casefold() in f"{k['ad']} {k['hikaye']} {k['sehir']}".casefold()]
-    for k in bulunan:
-        kart(k)
-    if not bulunan:
-        st.write("Buna uyan kayıt yok. Sende varsa sohbetten ekleyebilirsin.")
 
-with nasil:
+# ---------- Kütüphane ----------
+kayitlar = kutuphane()["kayitlar"]
+st.html('<div class="bas"><h1>Dijital Kültür Hafızası</h1><p>Bilinen, yitirilen ve kaydı olmayan mirasın kütüphanesi. '
+        'Bir kitaba dokun, eserin hikâyesi açılsın.</p></div><div class="serit"></div>')
+
+ara = st.text_input("Kütüphanede ara", placeholder="Eser, müze ya da şehir yaz")
+secili = st.pills("Raflar", list(RAFLAR), format_func=lambda r: RAFLAR[r][0], label_visibility="collapsed")
+aranan = " ".join(sadelestir(ara))
+toplam = 0
+for raf in RAFLAR:
+    if secili and raf != secili:
+        continue
+    kitaplar = [k for k in kayitlar if k["raf"] == raf
+                and aranan in " ".join(sadelestir(f"{k['ad']} {k['yer']} {k['sehir']} {k['donem']} {k['hikaye']}"))]
+    toplam += len(kitaplar)
+    if kitaplar or (raf == "sandik" and not aranan):
+        raf_ciz(raf, kitaplar)
+if aranan and not toplam:
+    st.write("Raflarda bulamadım. Sende bu eser varsa Nine'ye fotoğrafını göster, birlikte ekleyelim.")
+
+with st.expander("Nasıl çalışıyor?"):
     st.markdown("""
 1. **Ön işleme:** Fotoğraf düzeltilir, ortasından kare kesilir.
 2. **Özellik çıkarma:** MobileNetV3 fotoğrafı 576 sayıya çevirir.
 3. **Benzerlik:** Bu sayılar kütüphanedeki kayıtlarla kosinüs benzerliğiyle karşılaştırılır.
 4. **Karar:** Benzerlik düşükse “bilmiyorum” der ve sahibine sorar.
-5. **Öğrenme:** Eklenen eser hemen hafızaya girer, benzeri gelince tanınır.
+5. **Öğrenme:** Eklenen eser hemen rafa girer, benzeri gelince tanınır.
 """)
     st.info("Bu bir demodur. Uzman onayı ve dil modeli henüz yok. Eklenenler ortak hafızada durur, "
             "uygulama yeniden başlayınca silinir.")
@@ -337,3 +491,12 @@ with nasil:
         qr = io.BytesIO()
         segno.make(adres, error="m").save(qr, kind="png", scale=8, border=3)
         st.image(qr.getvalue(), width=220)
+
+if S.sohbet_acik:
+    with st.container(key="nine_pencere"):
+        nine_sohbeti()
+else:
+    with st.container(key="nine_dugme"):
+        if st.button("Nine'ye sor"):
+            S.sohbet_acik = True
+            st.rerun()
