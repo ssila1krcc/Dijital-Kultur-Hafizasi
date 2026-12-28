@@ -1,0 +1,6 @@
+streamlit==1.69.0
+onnxruntime
+numpy
+pillow
+requests
+segno
