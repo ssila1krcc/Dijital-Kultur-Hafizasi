@@ -4,7 +4,7 @@ import html
 import io
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
 from urllib.parse import quote
 
 import requests
@@ -12,9 +12,10 @@ import segno
 import streamlit as st
 from PIL import Image, ImageOps
 
-from arastir import BASLIK, gizli, ilk_cumleler, makaleler, sadelestir, vikipedi, yapay_zeka
+from arastir import BASLIK, arsivden_getir, gizli, ilk_cumleler, makaleler, sadelestir, vikipedi, vikipedi_uzun, yapay_zeka
+from cizimler import CIZIMLER, svg
 from beyin import EMIN_DEGILIM, TANIDIM, Beyin, karar, karsilastir, yol
-from eserler import ESERLER, RAFLAR
+from eserler import ESERLER, FOTOGRAFLAR, RAFLAR
 from kilim import ad_vektoru, kilim, tek_motif
 
 st.set_page_config(page_title="Dijital Kültür Hafızası", page_icon="📚", layout="wide")
@@ -36,39 +37,84 @@ def kucult(foto, boy=360):
     return b.getvalue()
 
 
-def viki_fotografi(eser):
-    """Eserin Wikimedia Commons'taki özgür lisanslı fotoğrafını indirir. Olmazsa kapakta motif görünür."""
-    if not eser["viki"]:
-        return None
+def indir(adres, **secenek):
+    """Wikimedia "çok hızlısın" (429) derse istediği kadar bekleyip yeniden dener."""
+    for bekle in (5, 15, 30, None):
+        y = requests.get(adres, headers=BASLIK, timeout=15, **secenek)
+        if y.status_code != 429 or bekle is None:
+            y.raise_for_status()
+            return y
+        istenen = y.headers.get("retry-after", "")
+        time.sleep(min(int(istenen), 60) if istenen.isdigit() else bekle)
+
+
+def sayfalari_sor(site, basliklar, **istek):
+    """50 başlığa kadar tek istekte sorar. {sorulan başlık: sayfa bilgisi} döner."""
+    if not basliklar:
+        return {}
+    c = indir(f"https://{site}/w/api.php", params={"action": "query", "format": "json", "formatversion": 2,
+                                                   "titles": "|".join(basliklar), **istek}).json()["query"]
+    yeni_ad = {d["from"]: d["to"] for tur in ("normalized", "redirects") for d in c.get(tur, [])}
+    sayfalar = {p["title"]: p for p in c.get("pages", [])}
+    sonuc = {}
+    for b in basliklar:
+        ad = yeni_ad.get(b, b)
+        ad = yeni_ad.get(ad, ad)
+        if ad in sayfalar:
+            sonuc[b] = sayfalar[ad]
+    return sonuc
+
+
+def adresleri_bul(kayitlar):
+    """Her eserin fotoğraf adresini en çok üç istekle bulur: {kod: (resim adresi, dosya adı)}"""
+    adres = {}
     try:
-        y = requests.get("https://en.wikipedia.org/w/api.php", headers=BASLIK, timeout=6, params={
-            "action": "query", "prop": "pageimages", "piprop": "thumbnail|name", "pithumbsize": 640,
-            "pilicense": "free", "redirects": 1, "format": "json", "titles": eser["viki"]})
-        y.raise_for_status()
-        sayfa = next(iter(y.json()["query"]["pages"].values()))
-        r = requests.get(sayfa["thumbnail"]["source"], headers=BASLIK, timeout=8)
-        r.raise_for_status()
-        foto = Image.open(io.BytesIO(r.content))
-        foto.load()
-        return foto, "https://commons.wikimedia.org/wiki/File:" + quote(sayfa["pageimage"])
-    except (requests.RequestException, KeyError, StopIteration, ValueError, OSError):
-        return None
+        secili = {k["kod"]: "File:" + FOTOGRAFLAR[k["kod"]] for k in kayitlar if k["kod"] in FOTOGRAFLAR}
+        dosyalar = sayfalari_sor("commons.wikimedia.org", list(secili.values()),
+                                 prop="imageinfo", iiprop="url", iiurlwidth=500)
+        for kod, dosya in secili.items():
+            bilgi = (dosyalar.get(dosya, {}).get("imageinfo") or [{}])[0]
+            if bilgi.get("thumburl"):
+                adres[kod] = bilgi["thumburl"], dosya[5:]
+    except (requests.RequestException, KeyError, ValueError) as hata:
+        print("Commons listesi alınamadı:", repr(hata))
+    for site, alan in (("en.wikipedia.org", "viki"), ("tr.wikipedia.org", "ad")):
+        try:
+            eksik = [k for k in kayitlar if k["kod"] not in adres and k[alan]]
+            sayfalar = sayfalari_sor(site, [k[alan] for k in eksik], redirects=1, prop="pageimages",
+                                     piprop="thumbnail|name", pithumbsize=500, pilimit=50, pilicense="free")
+            for k in eksik:
+                p = sayfalar.get(k[alan], {})
+                if p.get("thumbnail") and p.get("pageimage"):
+                    adres[k["kod"]] = p["thumbnail"]["source"], p["pageimage"]
+        except (requests.RequestException, KeyError, ValueError) as hata:
+            print(f"{site} listesi alınamadı:", repr(hata))
+    return adres
 
 
 def fotograflari_getir(kayitlar, beyin):
-    """Arka planda çalışır: site hemen açılır, fotoğraflar indikçe kapaklara yerleşir."""
-    def getir(k):
-        try:
-            sonuc = viki_fotografi(k)
-            if sonuc:
-                foto, link = sonuc
-                resim, vektor = kucult(foto, 640), beyin.ozellik(foto)
-                k["foto_link"], k["foto"], k["vektorler"] = link, resim, [vektor]
-        finally:
+    """Arka planda çalışır: site hemen açılır, fotoğraflar sırayla inip kapaklara yerleşir."""
+    try:
+        adres = adresleri_bul(kayitlar)
+        for k in kayitlar:
+            if k["kod"] not in adres:
+                print("Fotoğrafı bulunamadı:", k["ad"])
+                k["bekliyor"] = False
+                continue
+            resim, dosya = adres[k["kod"]]
+            try:
+                foto = Image.open(io.BytesIO(indir(resim).content))
+                foto.load()
+                buyuk, kapak, vektor = kucult(foto, 640), kucult(foto, 330), beyin.ozellik(foto)
+                k["foto_link"] = "https://commons.wikimedia.org/wiki/File:" + quote(dosya)
+                k["kapak"], k["foto"], k["vektorler"] = kapak, buyuk, [vektor]
+            except (requests.RequestException, OSError, ValueError) as hata:
+                print("Fotoğraf inmedi:", k["ad"], repr(hata))  # Manage app günlüğünde görünür
             k["bekliyor"] = False
-
-    with ThreadPoolExecutor(3) as havuz:
-        list(havuz.map(getir, [k for k in kayitlar if k["bekliyor"]]))
+            time.sleep(0.4)  # Wikimedia'yı yormayalım
+    finally:
+        for k in kayitlar:
+            k["bekliyor"] = False
 
 
 @st.cache_resource(show_spinner="Kitaplar raflara diziliyor…")
@@ -76,12 +122,13 @@ def kutuphane():
     b = beyni_yukle()
     kayitlar = []
     for eser in ESERLER:
-        k = dict(eser, foto=None, foto_link="", vektorler=[], bekliyor=bool(eser["viki"]))
-        if eser["raf"] == "motif":
+        k = dict(eser, foto=None, kapak=None, foto_link="", vektorler=[], bekliyor="motif" not in eser["raf"])
+        if eser["kod"] in ("elibelinde", "goz"):
             foto = Image.open(yol("ornekler", f"{eser['kod']}.png"))
-            k["foto"], k["vektorler"] = kucult(foto, 640), [b.ozellik(foto)]
+            k["foto"] = k["kapak"] = kucult(foto, 400)
+            k["vektorler"] = [b.ozellik(foto)]
         kayitlar.append(k)
-    threading.Thread(target=fotograflari_getir, args=(list(kayitlar), b), daemon=True).start()
+    threading.Thread(target=fotograflari_getir, args=([k for k in kayitlar if k["bekliyor"]], b), daemon=True).start()
     return {"kayitlar": kayitlar, "kilit": threading.Lock()}
 
 
@@ -185,7 +232,7 @@ def soru_geldi(soru):
              + ". Hangisini anlatayım?")
         return
     # Ad kelimelerinin çoğu tutuyorsa raftaki eser sorulmuştur
-    eser = bulunan[0] if len(bulunan) == 1 and puan >= 3 * max(1, len(aranan.split()) - 1) else None
+    eser = bulunan[0] if len(bulunan) == 1 and (puan >= 6 or puan >= 3 * max(1, len(aranan.split()) - 1)) else None
 
     ad = eser["ad"] if eser else aranan
     viki = vikipedi(ad, "tr") or vikipedi(ad, "en")
@@ -292,7 +339,7 @@ def kaydet():
         dolu = len(k["kayitlar"]) >= EN_COK_KAYIT
         if not dolu:
             yeni = dict(raf="sandik", kod=f"s{len(k['kayitlar'])}", yer="Bir evin sandığı", donem="Aile mirası",
-                        ozet=t["hikaye"][:70], kaynak="", viki="", foto_link="", ad=t["ad"], hikaye=t["hikaye"], sehir=t["sehir"], foto=t["foto"],
+                        ozet=t["hikaye"][:70], kaynak="", viki="", foto_link="", ad=t["ad"], hikaye=t["hikaye"], sehir=t["sehir"], foto=t["foto"], kapak=t["foto"],
                         durum="Aile anlatısı, uzman onayı bekliyor", vektorler=[t["vektor"]])
             k["kayitlar"].append(yeni)
     if dolu:
@@ -304,43 +351,63 @@ def kaydet():
 
 
 # ---------- Ekran ----------
-def resim_html(veri, boy=84):
-    return (f'<img src="data:image/jpeg;base64,{base64.b64encode(veri).decode()}" alt="" '
-            f'style="width:{boy}px;height:{boy}px;object-fit:cover;border-radius:8px;flex:none">')
-
-
-def kapak_resmi(k, stil):
+def resim_adresi(k, buyuk=False):
+    """Eserin fotoğrafı, çizimi ya da Vikipedi görseli. Hiçbiri yoksa boş."""
     if k["foto"]:
-        return f'<img src="data:image/jpeg;base64,{base64.b64encode(k["foto"]).decode()}" alt="" style="{stil}">'
+        return "data:image/jpeg;base64," + base64.b64encode(k["foto"] if buyuk else k["kapak"]).decode()
+    if k["kod"] in CIZIMLER:
+        return "data:image/svg+xml;base64," + base64.b64encode(svg(k["kod"]).encode()).decode()
+    return html.escape(k.get("foto_url", ""), quote=True)
+
+
+def kapak_resmi(k, stil, buyuk=False):
+    adres = resim_adresi(k, buyuk)
+    if adres:
+        return f'<img src="{adres}" alt="" style="{stil}">'
     return f'<div class="desen">{tek_motif(ad_vektoru(k["ad"]), 104)}</div>'
+
+
+def paragraflar(metin):
+    return "".join(f"<p>{html.escape(p)}</p>" for p in metin.split("\n\n"))
 
 
 def kart(k):
     """Sohbette görünen küçük eser kartı."""
     e = html.escape
-    resim = resim_html(k["foto"]) if k["foto"] else ""
+    resim = kapak_resmi(k, "width:84px;height:84px;object-fit:cover;border-radius:8px;flex:none") if resim_adresi(k) else ""
     motif = tek_motif(k["vektorler"][0], 84) if k["raf"] == "sandik" else ""
     st.html(f'<div class="kart">{resim}{motif}<div class="yazi"><b>{e(k["ad"])}</b>'
-            f'<span class="sehir">{e(k["sehir"])}</span><p>{e(k["hikaye"])}</p><small>{e(k["durum"])}</small></div></div>')
+            f'<span class="sehir">{e(k["sehir"])}</span>{paragraflar(k["hikaye"])}<small>{e(k["durum"])}</small></div></div>')
 
 
-@st.dialog("Eserin hikâyesi", width="large")
+@st.dialog("Eserin hikâyesi", width="large", on_dismiss="rerun")
 def kitabi_ac(k):
     e = html.escape
     motif = tek_motif(k["vektorler"][0], 120) if k["raf"] == "sandik" else ""
-    st.html(f'<div class="acik"><div class="sol">{kapak_resmi(k, "width:100%;max-height:420px;object-fit:contain")}{motif}</div>'
-            f'<div class="sag"><h2>{e(k["ad"])}</h2><p class="kunye">{e(k["yer"])}, {e(k["sehir"])}<br>{e(k["donem"])}</p>'
-            f'<p class="hikaye">{e(k["hikaye"])}</p><small>{e(k["durum"])}</small></div></div>')
+    donem = f"<br>{e(k['donem'])}" if k["donem"] else ""
+    st.html(f'<div class="acik"><div class="sol">{kapak_resmi(k, "width:100%;max-height:420px;object-fit:contain", True)}{motif}</div>'
+            f'<div class="sag"><h2>{e(k["ad"])}</h2><p class="kunye">{e(k["yer"])}, {e(k["sehir"])}{donem}</p>'
+            f'<div class="hikaye">{paragraflar(k["hikaye"])}</div><small>{e(k["durum"])}</small></div></div>')
     with st.container(horizontal=True):
         if k["kaynak"]:
             st.link_button("Kaynağı oku", k["kaynak"])
         if k["foto_link"]:
             st.link_button("Fotoğraf: Wikimedia Commons", k["foto_link"])
+    if k["raf"] == "sandik" or "motif" in k["raf"]:
+        return
+    with st.spinner("Devamını getiriyorum…"):
+        sayfa = {"baslik": k["ad"], "link": k["kaynak"]} if k["raf"] == "arsiv" else vikipedi(k["ad"], "tr")
+        devam = vikipedi_uzun(sayfa["baslik"]) if sayfa else ""
+    if devam:
+        st.html(f'<div class="devam"><h3>Daha fazlası</h3>{paragraflar(devam)}<small>Vikipedi: {e(sayfa["baslik"])}, '
+                f'CC BY-SA 4.0. Metin kısaltıldı.</small></div>')
+        st.link_button("Vikipedi'de tamamını oku", sayfa["link"])
 
 
 def raf_ciz(raf, kitaplar):
-    baslik, aciklama = RAFLAR[raf]
-    st.html(f'<div class="levha"><h2>{baslik}</h2><p>{aciklama}</p></div>')
+    baslik, aciklama = RAFLAR.get(raf, ("Arşivden gelenler", "Rafımızda olmayan ama Vikipedi'de bulunanlar"))
+    adet = f" ({len(kitaplar)})" if kitaplar else ""
+    st.html(f'<div class="levha"><h2>{baslik}{adet}</h2><p>{aciklama}</p></div>')
     if raf == "sandik":
         st.html(f'<div style="max-width:640px">{kilim(kitaplar)}</div>')
     if not kitaplar:
@@ -403,7 +470,7 @@ st.html("""<style>
 [class*=st-key-kitap_]{position:relative;flex:none!important;width:164px!important}
 .kitap{height:292px;background:#FFF6DC;color:#2A1714;border-left:10px solid #A8231C;border-radius:2px 5px 0 0;display:flex;flex-direction:column;overflow:hidden}
 .st-key-raf_yapi .kitap{border-left-color:#1F3A6E}.st-key-raf_deprem .kitap{border-left-color:#2A1714}
-.st-key-raf_motif .kitap{border-left-color:#F2B632}.st-key-raf_sandik .kitap{border-left-color:#2F6B4F}
+.st-key-raf_motif .kitap,.st-key-raf_cinimotif .kitap{border-left-color:#F2B632}.st-key-raf_cini .kitap,.st-key-raf_arsiv .kitap{border-left-color:#2A9DA8}.st-key-raf_sandik .kitap{border-left-color:#2F6B4F}
 .kapak{height:140px;flex:none;overflow:hidden;background:#EADBB0}
 .desen{height:100%;min-height:140px;display:flex;align-items:center;justify-content:center;background:#F2B632}
 .etiket{flex:1;padding:9px 10px;display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
@@ -416,7 +483,8 @@ st.html("""<style>
 @media(prefers-reduced-motion:reduce){.kitap{transition:none}}
 .acik{display:flex;flex-wrap:wrap;gap:20px;color:#2A1714}.acik .sol{flex:1 1 220px;display:flex;flex-direction:column;gap:10px;align-items:center}
 .acik .sag{flex:1.4 1 280px;overflow-wrap:anywhere}.acik h2{font-size:30px;line-height:1.1;margin:0;padding:0;font-weight:800}
-.acik .kunye{color:#A8231C;font-weight:600;margin:8px 0}.acik .hikaye{font-size:18px;line-height:1.55}.acik small{color:#2F6B4F;font-weight:600;font-size:14px}
+.acik .kunye{color:#A8231C;font-weight:600;margin:8px 0}.acik .hikaye{font-size:18px;line-height:1.55}.hikaye p{margin:0 0 12px}
+.devam{background:#fff;color:#2A1714;border-radius:12px;padding:16px 18px;font-size:16.5px;line-height:1.55;overflow-wrap:anywhere}.devam h3{margin:0 0 8px;padding:0;font-size:22px}.devam p{margin:0 0 12px}.devam small{font-size:14px;color:#2F6B4F}.acik small{color:#2F6B4F;font-weight:600;font-size:14px}
 .acik .desen{width:100%}
 .st-key-nine_dugme{position:fixed;right:18px;bottom:56px;z-index:999;width:auto!important}
 .st-key-nine_dugme button{background:#1F3A6E;color:#fff;border:3px solid #F2B632;border-radius:40px;padding:12px 22px;box-shadow:0 6px 16px #0005}
@@ -517,7 +585,7 @@ kayitlar = kutuphane()["kayitlar"]
 st.html('<div class="bas"><h1>Dijital Kültür Hafızası</h1><p>Bilinen, yitirilen ve kaydı olmayan mirasın kütüphanesi. '
         'Bir kitaba dokun, eserin hikâyesi açılsın.</p></div><div class="serit"></div>')
 
-ara = st.text_input("Kütüphanede ara", placeholder="Eser, müze ya da şehir yaz")
+ara = st.text_input("Kütüphanede ara", placeholder="Galata Kulesi, çini, Konya…", max_chars=80)
 secili = st.pills("Raflar", list(RAFLAR), format_func=lambda r: RAFLAR[r][0], label_visibility="collapsed")
 aranan = " ".join(sadelestir(ara))
 toplam = 0
@@ -525,12 +593,18 @@ for raf in RAFLAR:
     if secili and raf != secili:
         continue
     kitaplar = [k for k in kayitlar if k["raf"] == raf
-                and aranan in " ".join(sadelestir(f"{k['ad']} {k['yer']} {k['sehir']} {k['donem']} {k['hikaye']}"))]
+                and aranan in " ".join(sadelestir(f"{k['ad']} {k['yer']} {k['sehir']} {k['donem']} {RAFLAR[k['raf']][0]} {k['hikaye']}"))]
     toplam += len(kitaplar)
     if kitaplar or (raf == "sandik" and not aranan):
         raf_ciz(raf, kitaplar)
-if aranan and not toplam:
-    st.write("Raflarda bulamadım. Sende bu eser varsa Nine'ye fotoğrafını göster, birlikte ekleyelim.")
+if aranan and not secili:
+    with st.spinner("Arşive bakıyorum…"):
+        raftakiler = {" ".join(sadelestir(k["ad"])) for k in kayitlar}
+        arsiv = [k for k in arsivden_getir(ara) if " ".join(sadelestir(k["ad"])) not in raftakiler]
+    if arsiv:
+        raf_ciz("arsiv", arsiv)
+    elif not toplam:
+        st.write("Bulamadım. Sende bu eser varsa Nine'ye fotoğrafını göster, birlikte ekleyelim.")
 
 with st.expander("Nasıl çalışıyor?"):
     st.markdown("""
@@ -551,17 +625,16 @@ with st.expander("Nasıl çalışıyor?"):
 
 
 
-@st.fragment(run_every=4)
-def kapaklari_bekle():
-    """Fotoğraflar inince sayfayı bir kez yeniler. Biri kitap okurken ya da yazarken araya girmez."""
-    if not any(k.get("bekliyor") for k in kayitlar):
-        S.kapaklar_tamam = True
+@st.fragment(run_every=5)
+def kapaklari_bekle(bekleyen):
+    """Yeni fotoğraf indikçe sayfayı tazeler. Biri kitap okurken ya da sohbetteyken araya girmez."""
+    if sum(k.get("bekliyor", False) for k in kayitlar) != bekleyen:
         st.rerun()
 
 
-if not S.get("kapaklar_tamam") and not S.sohbet_acik and not S.get("kitap_acik"):
-    if any(k.get("bekliyor") for k in kayitlar):
-        kapaklari_bekle()
+bekleyen = sum(k.get("bekliyor", False) for k in kayitlar)
+if bekleyen and not S.sohbet_acik and not S.kitap_acik:
+    kapaklari_bekle(bekleyen)
 
 if S.sohbet_acik:
     with st.container(key="nine_pencere"):
