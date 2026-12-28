@@ -10,11 +10,11 @@ import segno
 import streamlit as st
 from PIL import Image, ImageOps
 
-from beyin import EMIN_DEGILIM, TANIDIM, Beyin, karar, karsilastir
+from beyin import EMIN_DEGILIM, TANIDIM, Beyin, karar, karsilastir, yol
 from kilim import kilim, tek_motif
 
 st.set_page_config(page_title="Dijital Kültür Hafızası", page_icon="🧶", layout="centered")
-NINE = "ornekler/nine.png"
+NINE = yol("ornekler", "nine.png")
 EN_COK_KAYIT = 60
 
 
@@ -42,7 +42,7 @@ def kutuphane():
     ]
     kayitlar = []
     for dosya, ad, hikaye, sehir in bilinenler:
-        foto = Image.open(f"ornekler/{dosya}.png")
+        foto = Image.open(yol("ornekler", f"{dosya}.png"))
         kayitlar.append(dict(ad=ad, hikaye=hikaye, sehir=sehir, durum="Bilinen eser",
                              foto=kucult(foto), vektorler=[b.ozellik(foto)]))
     return {"kayitlar": kayitlar, "kilit": threading.Lock()}
@@ -291,9 +291,9 @@ with sohbet:
         with st.container(horizontal=True, gap="small"):
             for ad, dosya in ORNEKLER:
                 with st.container(width=104, gap="small"):
-                    st.image(f"ornekler/{dosya}.png", width=104)
+                    st.image(yol("ornekler", f"{dosya}.png"), width=104)
                     if st.button(ad, key=f"ornek_{dosya}", width="stretch"):
-                        foto_geldi(Image.open(f"ornekler/{dosya}.png"), ornek=dosya)
+                        foto_geldi(Image.open(yol("ornekler", f"{dosya}.png")), ornek=dosya)
                         st.rerun()
 
     else:  # yazılı cevap beklenen adımlar

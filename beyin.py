@@ -1,4 +1,6 @@
 """Uygulamanın beyni: fotoğrafı sayılara çevirir ve kayıtlarla karşılaştırır."""
+from pathlib import Path
+
 import numpy as np
 import onnxruntime as ort
 from PIL import Image, ImageOps
@@ -11,12 +13,18 @@ ORT = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 SAPMA = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 
+def yol(klasor, dosya):
+    """Dosyayı kendi klasöründe, orada yoksa app.py'nin yanında arar."""
+    ana = Path(__file__).parent
+    return str(ana / klasor / dosya if (ana / klasor / dosya).exists() else ana / dosya)
+
+
 class Beyin:
-    def __init__(self, klasor="model"):
+    def __init__(self):
         self.model = ort.InferenceSession(
-            f"{klasor}/mobilenetv3_small.onnx", providers=["CPUExecutionProvider"]
+            yol("model", "mobilenetv3_small.onnx"), providers=["CPUExecutionProvider"]
         )
-        self.ortalama = np.load(f"{klasor}/ortalama.npy")
+        self.ortalama = np.load(yol("model", "ortalama.npy"))
 
     def on_isleme(self, foto: Image.Image) -> np.ndarray:
         """1. Ön işleme: fotoğrafı düzelt, ortadan kare kes, 224x224 yap."""
