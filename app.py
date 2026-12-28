@@ -5,6 +5,7 @@ import io
 import re
 import threading
 import time
+import uuid
 from urllib.parse import quote
 
 import requests
@@ -129,7 +130,7 @@ def kutuphane():
             k["vektorler"] = [b.ozellik(foto)]
         kayitlar.append(k)
     threading.Thread(target=fotograflari_getir, args=([k for k in kayitlar if k["bekliyor"]], b), daemon=True).start()
-    return {"kayitlar": kayitlar, "kilit": threading.Lock()}
+    return {"kayitlar": kayitlar, "yorumlar": {}, "kilit": threading.Lock()}
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -156,6 +157,9 @@ S.setdefault("adim", "foto")
 S.setdefault("taslak", {})
 S.setdefault("yukleme_no", 0)
 S.setdefault("sohbet_acik", False)
+S.setdefault("kimlik", uuid.uuid4().hex)  # yorumunu yalnızca yazan silebilsin
+S.setdefault("takma_ad", "")
+S.setdefault("yanitlanan", None)
 
 
 def nine(metin, **ek):
@@ -399,6 +403,109 @@ def kart(k):
             f'<span class="sehir">{e(k["sehir"])}</span>{paragraflar(k["hikaye"])}<small>{e(k["durum"])}</small></div></div>')
 
 
+# ---------- Yorumlar ----------
+EN_COK_YORUM = 100  # eser başına
+# Telefon, e-posta ve bağlantı herkese açık sayfada durmasın
+KISISEL = re.compile(r"(?:\d[\s().-]*){10,}|\S+@\S+|https?://|www\.", re.I)
+
+
+def yorumlari(k):
+    """Bildirilip gizlenmemiş yorumlar."""
+    hepsi = kutuphane()["yorumlar"].get(f"{k['kod']}|{k['ad']}", [])
+    return [y for y in list(hepsi) if len(y["bildiren"]) < 2]
+
+
+def yorum_yaz(k, ad, metin, yanit):
+    """Yorumu kaydeder. Kaydedemezse nedenini döner."""
+    ad, metin = " ".join(ad.split()), metin.strip()
+    if not ad or not metin:
+        return "Takma adını ve yorumunu yaz."
+    if KISISEL.search(f"{ad} {metin}"):
+        return "Telefon, e-posta ya da bağlantı yazma. Bunu herkes görüyor."
+    if time.time() - S.get("son_yorum", 0) < 5:
+        return "Biraz yavaş, birkaç saniye sonra tekrar gönder."
+    depo = kutuphane()
+    with depo["kilit"]:
+        liste = depo["yorumlar"].setdefault(f"{k['kod']}|{k['ad']}", [])
+        if len(liste) >= EN_COK_YORUM:
+            return "Bu eserin yorumları doldu."
+        if yanit and not any(y["no"] == yanit for y in liste):
+            return "Yanıtladığın yorum silinmiş."
+        liste.append(dict(no=uuid.uuid4().hex[:8], ad=ad, metin=metin, yanit=yanit, zaman=time.time(),
+                          kimlik=S.kimlik, bildiren=set()))
+    S.takma_ad, S.son_yorum = ad, time.time()
+    return ""
+
+
+def yorum_sil(k, no):
+    depo = kutuphane()
+    with depo["kilit"]:
+        anahtar = f"{k['kod']}|{k['ad']}"
+        depo["yorumlar"][anahtar] = [y for y in depo["yorumlar"][anahtar] if no not in (y["no"], y["yanit"])]
+
+
+def ne_zaman(t):
+    dk = int((time.time() - t) / 60)
+    return "az önce" if dk < 1 else f"{dk} dk önce" if dk < 60 else f"{dk // 60} saat önce" if dk < 1440 else f"{dk // 1440} gün önce"
+
+
+def yorum_goster(k, y, yanit=False):
+    e = html.escape
+    st.html(f'<div class="yorum{" yanit" if yanit else ""}"><b>{e(y["ad"])}</b><small>{ne_zaman(y["zaman"])}</small>'
+            f'<p>{e(y["metin"])}</p></div>')
+    with st.container(key=f"islem{'_yanit' if yanit else ''}_{y['no']}", horizontal=True, gap="small"):
+        if not yanit and st.button("Yanıtla", key=f"yanitla_{y['no']}", type="tertiary"):
+            S.yanitlanan = y["no"]
+            st.rerun(scope="fragment")
+        if y["kimlik"] == S.kimlik:
+            if st.button("Sil", key=f"sil_{y['no']}", type="tertiary"):
+                yorum_sil(k, y["no"])
+                st.rerun(scope="fragment")
+        elif S.kimlik in y["bildiren"]:
+            st.caption("Bildirdin")
+        elif st.button("Bildir", key=f"bildir_{y['no']}", type="tertiary"):
+            y["bildiren"].add(S.kimlik)
+            st.rerun(scope="fragment")
+
+
+@st.fragment(run_every=5)
+def yorum_bolumu(k):
+    """Kitabın altındaki sohbet. Başkasının yazdığı birkaç saniyede kendiliğinden görünür."""
+    yorumlar = yorumlari(k)
+    st.html(f'<div class="devam"><h3>Yorumlar ({len(yorumlar)})</h3></div>')
+    if not yorumlar:
+        st.write("Henüz kimse yazmadı. Bunu gördün mü, sizin evde de var mıydı?")
+    for y in yorumlar:
+        if y["yanit"]:
+            continue
+        yorum_goster(k, y)
+        for c in yorumlar:
+            if c["yanit"] == y["no"]:
+                yorum_goster(k, c, yanit=True)
+    hedef = next((y for y in yorumlar if y["no"] == S.yanitlanan), None)
+    if hedef:
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown(f"**{duz(hedef['ad'])}** kişisine yanıt yazıyorsun")
+            if st.button("Vazgeç", key="yanit_vazgec", type="tertiary"):
+                S.yanitlanan = None
+                st.rerun(scope="fragment")
+    S.setdefault("yorum_no", 0)
+    with st.form("yorum_formu"):
+        ad = st.text_input("Takma adın", value=S.takma_ad, max_chars=30, placeholder="Mesela: Bursalı torun")
+        metin = st.text_area("Yanıtın" if hedef else "Yorumun", max_chars=300, key=f"yorum_{S.yorum_no}",
+                             placeholder="Hatıranı, bildiğini ya da sorunu yaz")
+        gonder = st.form_submit_button("Gönder", type="primary")
+    if gonder:
+        hata = yorum_yaz(k, ad, metin, hedef["no"] if hedef else None)
+        if hata:
+            st.error(hata)
+        else:
+            S.yorum_no += 1  # yazı kutusu boşalsın
+            S.yanitlanan = None
+            st.rerun(scope="fragment")
+    st.caption("Yorumları herkes görür. Gerçek adını, telefonunu ya da adresini yazma.")
+
+
 @st.dialog("Eserin hikâyesi", width="large", on_dismiss="rerun")
 def kitabi_ac(k):
     e = html.escape
@@ -411,8 +518,13 @@ def kitabi_ac(k):
             st.link_button("Kaynağı oku", k["kaynak"])
         if k["foto_link"]:
             st.link_button("Fotoğraf: Wikimedia Commons", k["foto_link"])
-    if k["raf"] == "sandik" or "motif" in k["raf"]:
-        return
+    if k["raf"] != "sandik" and "motif" not in k["raf"]:
+        devamini_goster(k)
+    yorum_bolumu(k)
+
+
+def devamini_goster(k):
+    e = html.escape
     with st.spinner("Devamını getiriyorum…"):
         sayfa = {"baslik": k["ad"], "link": k["kaynak"]} if k["raf"] == "arsiv" else vikipedi(k["ad"], "tr")
         devam = vikipedi_uzun(sayfa["baslik"]) if sayfa else ""
@@ -436,9 +548,10 @@ def raf_ciz(raf, kitaplar):
             with st.container(key=f"kitap_{k['kod']}", width=164):
                 st.html(f'<div class="kitap"><div class="kapak">{kapak_resmi(k, "width:100%;height:100%;object-fit:cover")}</div>'
                         f'<div class="etiket"><b>{html.escape(k["ad"])}</b><span>{html.escape(k["ozet"])}</span>'
-                        f'<em>{html.escape(k["sehir"])}</em></div></div>')
+                        f'<em>{html.escape(k["sehir"])}{f" · {adet} yorum" if (adet := len(yorumlari(k))) else ""}</em></div></div>')
                 if st.button(f"{duz(k['ad'])} kitabını aç", key=f"ac_{k['kod']}"):
                     S.kitap_acik = True
+                    S.yanitlanan = None
                     kitabi_ac(k)
 
 
@@ -482,6 +595,9 @@ st.html("""<style>
 .bas h1{color:#fff;font-size:clamp(34px,7vw,66px);line-height:1;margin:0;padding:0;font-weight:800;letter-spacing:-1px}
 .bas p{margin:12px 0 0;font-size:clamp(17px,2vw,20px);max-width:44ch}
 .serit{height:16px;background:linear-gradient(135deg,#F2B632 25%,transparent 25%) 0 0/16px 16px,linear-gradient(225deg,#F2B632 25%,transparent 25%) 0 0/16px 16px,#1F3A6E}
+.yorum{background:#FFF6DF;border-left:4px solid #2A9DA8;border-radius:0 8px 8px 0;padding:10px 14px;overflow-wrap:anywhere}
+.yorum.yanit{margin-left:28px;border-left-color:#F2B632}.yorum small{margin-left:8px;color:#6B5433}.yorum p{margin:4px 0 0;white-space:pre-wrap}
+[class*=st-key-islem_]{padding-left:14px}[class*=st-key-islem_yanit_]{padding-left:42px}
 .levha{margin-top:20px}.levha h2{font-size:clamp(24px,3.4vw,32px);font-weight:800;margin:0;padding:0;line-height:1.1}
 .levha p{margin:4px 0 0;font-size:16px}
 [class*=st-key-raf_]{background:linear-gradient(#5B3116,#7A4522 78%,#6B3A1A);padding:22px 18px 0;overflow-x:auto;align-items:flex-end;border-bottom:18px solid #9C6231;box-shadow:inset 0 14px 18px -10px #2A1306,0 8px 0 #4A230C}
@@ -647,7 +763,7 @@ with st.expander("Nasıl çalışıyor?"):
 5. **Öğrenme:** Eklenen eser hemen rafa girer, benzeri gelince tanınır.
 """)
     st.info("Bu bir demodur. Uzman onayı henüz yok. Eklenenler ortak hafızada durur, "
-            "uygulama yeniden başlayınca silinir.")
+            "uygulama yeniden başlayınca silinir. Yorumlar da öyle. İki kişinin bildirdiği yorum gizlenir.")
     adres = (st.context.url or "").split("?")[0]
     if adres.startswith("https://"):
         st.write("Bu demoyu başka telefonda açmak için okut:")
