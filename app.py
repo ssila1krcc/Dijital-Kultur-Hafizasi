@@ -10,13 +10,13 @@ from urllib.parse import quote
 import requests
 import segno
 import streamlit as st
-from PIL import Image, ImageOps
+from PIL import Image, ImageEnhance, ImageOps
 
 from arastir import BASLIK, arsivden_getir, gizli, ilk_cumleler, makaleler, sadelestir, vikipedi, vikipedi_uzun, yapay_zeka
 from cizimler import CIZIMLER, svg
 from beyin import EMIN_DEGILIM, TANIDIM, Beyin, karar, karsilastir, yol
 from eserler import ESERLER, FOTOGRAFLAR, RAFLAR
-from kilim import ad_vektoru, kilim, tek_motif
+from kilim import kilim
 
 st.set_page_config(page_title="Dijital Kültür Hafızası", page_icon="📚", layout="wide")
 NINE = yol("ornekler", "nine.png")
@@ -167,7 +167,27 @@ def ben(metin="", **ek):
 
 
 if not S.mesajlar:
-    nine("Hoş geldin! Tarihî bir eseri sor; rafa, Vikipedi'ye ve makalelere bakayım. Elinde ne olduğunu bilmediğin bir eser varsa fotoğrafını yükle, bakayım.")
+    nine("Hoş geldin! Tarihî bir eseri sor; rafa, Vikipedi'ye ve makalelere bakayım. Evindeki eski bir eşyanın fotoğrafını da yükleyebilirsin: ibrik, saat, halı, takı, mektup, ne varsa.")
+
+
+# Yanında eşya olmayan ziyaretçi için örnekler: dosya -> görünen ad ve hazır cevaplar
+ORNEKLER = {
+    "ibrik": ("Bakır ibrik", {"ad": "Bakır ibrik", "sehir": "Gaziantep",
+                              "hikaye": "Babaannemin çeyizinden kalma. Misafir gelince eline suyu bununla dökerlermiş."}),
+    "saat": ("Köstekli saat", {"ad": "Köstekli saat", "sehir": "Bursa",
+                               "hikaye": "Dedem demiryolunda çalışırken takarmış. Her sabah aynı saatte kurarmış."}),
+    "bardak": ("Kristal bardak", {"ad": "Kristal bardak", "sehir": "Bilecik",
+                                  "hikaye": "Dedemden miras kaldı. İngiliz kraliyet ailesinin bardağıymış."}),
+    "kilim_ninemin": ("Eski kilim", {"ad": "Eski kilim", "sehir": "Konya",
+                                     "hikaye": "Ninem genç kızken dokumuş. Ortasındaki motife elibelinde dermiş."}),
+}
+
+
+def baska_aci(foto):
+    """Örneği başka açıdan ve daha loş ışıkta çekilmiş gibi gösterir."""
+    foto = foto.convert("RGB").rotate(-9, Image.BICUBIC)
+    w, h = foto.size
+    return ImageEnhance.Brightness(foto.crop((int(w * .13), int(h * .1), int(w * .9), int(h * .87)))).enhance(.88)
 
 
 def foto_geldi(foto, ornek=None):
@@ -340,12 +360,12 @@ def kaydet():
         if not dolu:
             yeni = dict(raf="sandik", kod=f"s{len(k['kayitlar'])}", yer="Bir evin sandığı", donem="Aile mirası",
                         ozet=t["hikaye"][:70], kaynak="", viki="", foto_link="", ad=t["ad"], hikaye=t["hikaye"], sehir=t["sehir"], foto=t["foto"], kapak=t["foto"],
-                        durum="Aile anlatısı, uzman onayı bekliyor", vektorler=[t["vektor"]])
+                        durum="Örnek kayıt, hikâyesi kurgudur" if t.get("ornek") else "Aile anlatısı, uzman onayı bekliyor", vektorler=[t["vektor"]], ornek=t.get("ornek"))
             k["kayitlar"].append(yeni)
     if dolu:
         nine("Demo kütüphanesi doldu, bunu ekleyemedim.")
     else:
-        nine("**Rafa yeni bir kitap koydum, kilime de bir ilmek attım.** Bu motif senin eserinin sayılarından dokundu. "
+        nine("**Rafa yeni bir kitap koydum, fotoğrafını da hafıza kilimine işledim.** "
              "Şimdi aynı eseri **başka açıdan** çek, bakalım tanıyacak mıyım?", kayit=yeni)
     S.adim = "foto"
 
@@ -364,7 +384,7 @@ def kapak_resmi(k, stil, buyuk=False):
     adres = resim_adresi(k, buyuk)
     if adres:
         return f'<img src="{adres}" alt="" style="{stil}">'
-    return f'<div class="desen">{tek_motif(ad_vektoru(k["ad"]), 104)}</div>'
+    return f'<div class="desen">{"Fotoğraf geliyor…" if k.get("bekliyor") else "Fotoğrafı yok"}</div>'
 
 
 def paragraflar(metin):
@@ -375,17 +395,15 @@ def kart(k):
     """Sohbette görünen küçük eser kartı."""
     e = html.escape
     resim = kapak_resmi(k, "width:84px;height:84px;object-fit:cover;border-radius:8px;flex:none") if resim_adresi(k) else ""
-    motif = tek_motif(k["vektorler"][0], 84) if k["raf"] == "sandik" else ""
-    st.html(f'<div class="kart">{resim}{motif}<div class="yazi"><b>{e(k["ad"])}</b>'
+    st.html(f'<div class="kart">{resim}<div class="yazi"><b>{e(k["ad"])}</b>'
             f'<span class="sehir">{e(k["sehir"])}</span>{paragraflar(k["hikaye"])}<small>{e(k["durum"])}</small></div></div>')
 
 
 @st.dialog("Eserin hikâyesi", width="large", on_dismiss="rerun")
 def kitabi_ac(k):
     e = html.escape
-    motif = tek_motif(k["vektorler"][0], 120) if k["raf"] == "sandik" else ""
     donem = f"<br>{e(k['donem'])}" if k["donem"] else ""
-    st.html(f'<div class="acik"><div class="sol">{kapak_resmi(k, "width:100%;max-height:420px;object-fit:contain", True)}{motif}</div>'
+    st.html(f'<div class="acik"><div class="sol">{kapak_resmi(k, "width:100%;max-height:420px;object-fit:contain", True)}</div>'
             f'<div class="sag"><h2>{e(k["ad"])}</h2><p class="kunye">{e(k["yer"])}, {e(k["sehir"])}{donem}</p>'
             f'<div class="hikaye">{paragraflar(k["hikaye"])}</div><small>{e(k["durum"])}</small></div></div>')
     with st.container(horizontal=True):
@@ -472,7 +490,7 @@ st.html("""<style>
 .st-key-raf_yapi .kitap{border-left-color:#1F3A6E}.st-key-raf_deprem .kitap{border-left-color:#2A1714}
 .st-key-raf_motif .kitap,.st-key-raf_cinimotif .kitap{border-left-color:#F2B632}.st-key-raf_cini .kitap,.st-key-raf_arsiv .kitap{border-left-color:#2A9DA8}.st-key-raf_sandik .kitap{border-left-color:#2F6B4F}
 .kapak{height:140px;flex:none;overflow:hidden;background:#EADBB0}
-.desen{height:100%;min-height:140px;display:flex;align-items:center;justify-content:center;background:#F2B632}
+.desen{height:100%;min-height:140px;display:flex;align-items:center;justify-content:center;background:#EAD9AE;color:#5B3A1E;font-size:15px;font-weight:600}
 .etiket{flex:1;padding:9px 10px;display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
 .etiket b{font-size:16px;line-height:1.15}.etiket span{font-size:14px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .etiket em{margin-top:auto;font-style:normal;font-size:14px;font-weight:700;color:#A8231C}
@@ -505,9 +523,19 @@ st.html("""<style>
 </style>""")
 
 
+NINE_RESMI = "data:image/jpeg;base64," + base64.b64encode(kucult(Image.open(NINE).convert("RGB"), 160)).decode()
+st.html("""<style>
+.st-key-nine_dugme button{padding:6px 24px 6px 6px}
+.st-key-nine_dugme button::before,.st-key-nine_bas::before{content:"";flex:none;border-radius:50%;background:url("NINE") center/cover}
+.st-key-nine_dugme button::before{width:62px;height:62px;margin-right:12px}
+.st-key-nine_bas::before{width:56px;height:56px;border:3px solid #F2B632}
+[data-testid=stChatMessage] img[alt="assistant avatar"]{width:42px;height:42px;border-radius:50%}
+</style>""".replace("NINE", NINE_RESMI))
+
+
 # ---------- Köşedeki sohbet (Nine) ----------
 def nine_sohbeti():
-    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+    with st.container(key="nine_bas", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
         st.markdown("**Nine'ye sor**")
         if st.button("Kapat", key="nine_kapat"):
             S.sohbet_acik = False
@@ -532,7 +560,7 @@ def nine_sohbeti():
                          type="primary" if y == SECENEKLER[S.adim][0] else "secondary")
 
     elif S.adim == "foto":
-        yuklenen = st.file_uploader("Eseri ortala, yakından çek", type=["jpg", "jpeg", "png", "webp"],
+        yuklenen = st.file_uploader("Kendi eşyanı göster. Ne olursa olur, ortalayıp yakından çek.", type=["jpg", "jpeg", "png", "webp"],
                                     key=f"foto_{S.yukleme_no}")
         if yuklenen:
             S.yukleme_no += 1  # aynı fotoğraf ikinci kez işlenmesin
@@ -551,31 +579,35 @@ def nine_sohbeti():
                 soru_geldi(soru)
             st.rerun()
         st.caption("Soruların internette aranır, kişisel bilgi yazma.")
-        st.caption("Yanında eser yoksa örneklerden birini dene (çizimdir):")
-        ORNEKLER = [("Ninemin kilimi", "kilim_ninemin"), ("Kristal bardak", "bardak"),
-                    ("Aynı bardak, başka açı", "bardak_baska_aci")]
-        with st.container(horizontal=True, gap="small"):
-            for ad, dosya in ORNEKLER:
-                with st.container(width=104, gap="small"):
-                    st.image(yol("ornekler", f"{dosya}.png"), width=104)
-                    if st.button(ad, key=f"ornek_{dosya}", width="stretch"):
-                        foto_geldi(Image.open(yol("ornekler", f"{dosya}.png")), ornek=dosya)
+        with st.expander("Yanımda eşya yok, örnekle dene"):
+            st.caption("Bunlar çizimdir, hikâyeleri kurgudur. Birini ekle, sonra başka açıdan göster: Nine tanıyacak mı?")
+            eklenmis = {k.get("ornek") for k in kutuphane()["kayitlar"]}
+            for sira in (list(ORNEKLER)[:2], list(ORNEKLER)[2:]):
+                for kolon, dosya in zip(st.columns(2), sira):
+                    ad = ORNEKLER[dosya][0]
+                    foto = Image.open(yol("ornekler", f"{dosya}.png")).convert("RGB")
+                    if dosya in eklenmis:
+                        ad, foto = f"{ad}, başka açı", baska_aci(foto)
+                    kolon.image(foto, width="stretch")
+                    if kolon.button(ad, key=f"ornek_{dosya}", width="stretch"):
+                        foto_geldi(foto, ornek=dosya)
                         st.rerun()
 
     else:  # yazılı cevap beklenen adımlar
-        IPUCU = {"ad": ("Eserin adı", 60, "Kristal bardak"),
-                 "hikaye": ("Hikâyesi", 300, "Dedemden miras kaldı. İngiliz kraliyet ailesinin bardağıymış."),
-                 "sehir": ("Şehir", 40, "Bilecik")}
-        etiket, sinir, ornek = IPUCU[S.adim]
+        IPUCU = {"ad": ("Eserin adı", 60, "Mesela: babaannemin sandığı"),
+                 "hikaye": ("Hikâyesi", 300, "Kimden kaldı, ne anlatırlardı?"),
+                 "sehir": ("Şehir", 40, "Mesela: Bilecik")}
+        etiket, sinir, ipucu = IPUCU[S.adim]
         with st.form(f"form_{S.adim}", clear_on_submit=True):
-            cevap = st.text_input(etiket, max_chars=sinir)
+            cevap = st.text_input(etiket, max_chars=sinir, placeholder=ipucu)
             if st.form_submit_button("Gönder", type="primary") and cevap.strip():
                 with st.spinner("Araştırıyorum…"):
                     yaz(cevap)
                 st.rerun()
-        if str(S.taslak.get("ornek", "")).startswith("bardak"):
-            if st.button(f"Örnek cevap: {ornek}"):
-                yaz(ornek)
+        if S.taslak.get("ornek"):
+            hazir = ORNEKLER[S.taslak["ornek"]][1][S.adim]
+            if st.button(f"Örnek cevap: {hazir}"):
+                yaz(hazir)
                 st.rerun()
 
 
